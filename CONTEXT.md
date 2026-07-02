@@ -32,3 +32,4 @@ _Avoid_: Result branch, merged branch
 
 - The default `GUARD_NETWORK_MODE=none` is safe, but it prevents hosted Codex from reaching remote APIs. For the current OpenAI-backed Codex path, real runs require an explicit network override such as `GUARD_NETWORK_MODE=bridge`.
 - A guarded task running inside the container cannot validate host-only prerequisites like `treehouse` or the host Docker CLI because those tools are intentionally outside the container boundary. End-to-end orchestration validation must therefore be initiated and judged from the host runner, not from an in-container follow-up task.
+- Multi-task guarded execution must not reuse a leased worktree across tasks. Each successful task needs its imported branch merged into the principal checkout, then the next task must begin from a fresh lease so task-plan changes are selected from clean updated state.

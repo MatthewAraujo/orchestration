@@ -4,7 +4,7 @@
 
 ## Solution
 
-Add a new guarded workflow, `run-task-loop-guarded.sh`, that runs exactly one runnable task per invocation inside a hardened ephemeral Docker container. All guarded workflow assets for this subproject must live in this repository root and its local support directories. The guarded flow must lease an isolated git worktree through `treehouse`, create a disposable container-local copy of that worktree, run the agent there, export results as a `git format-patch` series, and import the patches into a named integration branch in the leased worktree. The script must stop after import and print explicit review and merge commands instead of auto-merging into the principal checkout.
+Add a new guarded workflow, `run-task-loop-guarded.sh`, that can run up to a caller-selected number of runnable tasks inside hardened ephemeral Docker containers. All guarded workflow assets for this subproject must live in this repository root and its local support directories. The guarded flow must lease an isolated git worktree through `treehouse`, create a disposable container-local copy of that worktree, run the agent there, export results as a `git format-patch` series, and import the patches into a named integration branch in the leased worktree. After each successful task import, the host runner must merge the imported branch back into the principal checkout, return the lease, and begin the next task from a fresh leased worktree. The script must stop when no runnable tasks remain, when the configured task limit is reached, or when a run fails.
 
 ## User Stories
 
@@ -16,8 +16,8 @@ Add a new guarded workflow, `run-task-loop-guarded.sh`, that runs exactly one ru
 6. As a repository owner, I want only explicit git history to cross the container boundary, so that persistence happens through inspectable versioned changes.
 7. As a repository owner, I want the guarded flow to export patches with `git format-patch`, so that results are easy to inspect and import.
 8. As a repository owner, I want imported results to land on a named branch like `agent/<task-id>-<timestamp>`, so that I can review, merge, or discard them safely.
-9. As a repository owner, I want the guarded flow to stop after one task, so that task status changes in `docs/TASKS.md` are reviewed and merged before the next task selection.
-10. As a repository owner, I want the script to print the exact follow-up git commands, so that I can merge or cherry-pick the result into my principal checkout without guessing.
+9. As a repository owner, I want the guarded flow to support a caller-selected task limit, so that I can process several tasks automatically without removing the stop condition entirely.
+10. As a repository owner, I want each guarded task to finish by merging its imported branch back into the principal checkout before the next task begins, so that task-plan updates affect the next selection safely.
 11. As a repository owner, I want the container network disabled by default, so that the agent cannot reach external services unless I explicitly allow it.
 12. As a repository owner, I want a narrow host artifact path, so that the container can only write exported patches, metadata, and logs back to the host.
 13. As a repository owner, I want a default Codex-compatible container image, so that the guarded path is usable without inventing a separate runtime first.
@@ -30,9 +30,10 @@ Add a new guarded workflow, `run-task-loop-guarded.sh`, that runs exactly one ru
 - `AC-2`: The guarded flow requires `treehouse` and `docker`, obtains a leased worktree, and never gives the agent a writable bind mount of the principal or leased worktree.
 - `AC-3`: The guarded flow creates a disposable container-local repository copy and uses Docker hardening defaults: `--network none` by default, `--cap-drop=ALL`, `--security-opt no-new-privileges`, non-root runtime, and resource limits.
 - `AC-4`: The guarded flow exports task results from the container as `git format-patch` output plus task metadata, and imports them into a branch named `agent/<task-id>-<timestamp>` in the leased worktree.
-- `AC-5`: The guarded flow stops after one task import, leaves the principal checkout untouched, and prints explicit review, merge, and `treehouse return` commands.
-- `AC-6`: The guarded flow provides a default Codex-compatible container image and agent command, while allowing environment overrides for future runtimes.
-- `AC-7`: The repository includes automated black-box verification for the guarded script’s lease, container, export/import, and failure-handling behavior.
+- `AC-5`: The guarded flow accepts a CLI flag for the maximum number of tasks to process in one invocation, defaults to one task, and stops when the limit is reached or no runnable tasks remain.
+- `AC-6`: Each guarded task run uses a fresh leased worktree and container snapshot. After a successful import, the host runner merges the imported branch back into the principal checkout before selecting the next task.
+- `AC-7`: The guarded flow provides a default Codex-compatible container image and agent command, while allowing environment overrides for future runtimes.
+- `AC-8`: The repository includes automated black-box verification for the guarded script’s lease, per-task fresh-worktree loop, import/merge behavior, and failure-handling behavior.
 
 ## Implementation Decisions
 
@@ -44,7 +45,8 @@ Add a new guarded workflow, `run-task-loop-guarded.sh`, that runs exactly one ru
 - Have the container helper create a commit from the agent’s working-tree changes when the agent leaves uncommitted modifications plus a valid commit subject artifact.
 - Export from the container with `git format-patch <baseline>..HEAD` and import on the host with `git am`.
 - Create the integration branch on the host immediately before import so that imported history is attached to a durable named branch.
-- Process one task per invocation because task completion changes in `docs/TASKS.md` must be merged before the next task selection is trustworthy.
+- Expose the task budget as a CLI flag instead of an environment variable so the operator can see the limit in the invocation itself.
+- Keep the container contract single-task, but let the host runner loop across guarded runs. Each successful task must be merged back into the principal checkout before the next task starts.
 - Prefer API-key passthrough when available, but support a read-only Codex auth/config seed mount so the default Codex path remains usable on the current machine.
 
 ## Testing Decisions
@@ -59,7 +61,7 @@ Add a new guarded workflow, `run-task-loop-guarded.sh`, that runs exactly one ru
 
 - Replacing the existing `scripts/run-task-loop.sh`.
 - Automatic merge or cherry-pick into the principal checkout.
-- Multi-task guarded looping before manual review of imported task branches.
+- Reusing the same leased worktree across multiple guarded tasks in one invocation.
 - Rootless Docker migration, Podman migration, or Docker daemon reconfiguration.
 - Persisting dependency caches or untracked build artifacts back from the container.
 - Cross-platform container-runtime support beyond the current Linux and Docker host.
@@ -70,5 +72,6 @@ Add a new guarded workflow, `run-task-loop-guarded.sh`, that runs exactly one ru
 - Enabling network access later should remain an explicit override because it materially changes the risk profile, especially if Codex auth material is exposed read-only inside the container.
 - In practice, the current hosted Codex path requires that explicit network override. The default `GUARD_NETWORK_MODE=none` blocks remote API access and therefore cannot complete a live Codex run on its own.
 - The implemented runner now exposes `--help` as a concise operator summary for invocation, exported artifacts, and key environment overrides.
+- The guarded loop uses a CLI task-limit flag so operators can run a bounded number of tasks, while still defaulting to a single-task safer path.
 - Successful runs currently require three container-to-host artifacts: `selected-task-id.txt`, `last-commit-message.txt`, and at least one `patches/*.patch` file.
 - The host stores each run under `${TMPDIR:-/tmp}/guarded-task-loop/<timestamp-pid>/` and refreshes a `latest` symlink to the newest artifact directory for inspection.

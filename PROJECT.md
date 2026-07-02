@@ -30,13 +30,15 @@ Preconditions:
 - `docs/TASKS.md` or `docs/tasks/*.md` must contain at least one runnable `Status` marker;
 - `treehouse` and `docker` must be available.
 
-The runner processes exactly one task per invocation. On success it:
+The runner processes one task by default, or up to a caller-selected task limit with `--max-tasks <n>`. For each successful task it:
 
 - leases an isolated worktree through `treehouse`;
 - clones that worktree into a disposable snapshot repository for the container;
 - builds `skills-guarded-task-loop:latest` on demand from `guarded-container/`;
 - imports exported patches into `agent/<task-id>-<timestamp>` in the leased worktree;
-- prints the exact review, merge, cherry-pick, and `treehouse return` commands, then stops.
+- merges that imported branch back into the principal checkout;
+- returns the lease and starts the next task from a fresh clean leased worktree when runnable work remains and the task limit has not been reached;
+- stops when no runnable tasks remain, the task limit is reached, or a guarded run fails.
 
 Useful overrides:
 
@@ -74,13 +76,15 @@ bash run-task-loop-guarded.sh --help
 
 for a concise operator-facing summary of the runtime contract and supported overrides.
 
+Use `--max-tasks <n>` to process more than one task in a single invocation while keeping a hard stop after `n` tasks.
+
 ## Operational Caveats
 
 - Only git history crosses back from the container boundary; untracked build artifacts and caches do not persist unless they are committed and exported as patches.
 - The container runs with `--network none` by default, `--cap-drop=ALL`, `--security-opt no-new-privileges`, a non-root user, and resource limits.
 - Hosted Codex runs need an explicit network override such as `GUARD_NETWORK_MODE=bridge`; the default `none` mode blocks remote model access by design.
 - Successful runs require both exported patches and task metadata artifacts, including `selected-task-id.txt` and `last-commit-message.txt`.
-- The principal checkout stays untouched; imports land only in the leased worktree until the user reviews and merges them manually.
+- Each successful task is merged back into the principal checkout before the next task starts, then the next iteration begins from a fresh leased worktree.
 - The runner leaves artifacts under `${TMPDIR:-/tmp}/guarded-task-loop/` and refreshes a `latest` symlink for inspection.
 - Live orchestration validation must be driven from the host runner. A task executing inside the guarded container cannot itself verify host-only prerequisites such as `treehouse` or the host Docker CLI.
 

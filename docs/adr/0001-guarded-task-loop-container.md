@@ -24,7 +24,8 @@ The guarded workflow will:
 3. run the agent inside a hardened ephemeral Docker container with network disabled by default;
 4. export results only as `git format-patch` output and task metadata;
 5. import the patch series into a named integration branch in the leased worktree;
-6. stop for manual review and merge instructions instead of touching the principal checkout automatically.
+6. merge the imported branch back into the principal checkout when the guarded task succeeds;
+7. return the used lease and, if the caller-selected task limit has not been reached, start the next task from a fresh leased worktree.
 
 The existing host-native script remains available as the explicit unsafe path.
 
@@ -34,21 +35,21 @@ The existing host-native script remains available as the explicit unsafe path.
 
 - The agent no longer receives writable access to the user’s live checkout.
 - Persistence across the boundary becomes explicit, inspectable git history.
-- Manual review remains part of the workflow before task status changes affect the next task selection.
+- Task-plan updates affect the next task selection only after a successful merge back into the principal checkout.
 - The runtime remains practical on the current machine because Docker and `treehouse` are already installed.
 
 ### Negative
 
 - The guarded flow is slower and more complex than the host-native path.
 - Container-created caches and untracked build artifacts do not survive unless later designed as an explicit feature.
-- The guarded path processes one task per invocation, because unmerged task-plan updates would make later task selection unreliable.
+- The host runner becomes more complex because it must merge after each task, reacquire a fresh lease, and stop cleanly at the configured task limit.
 - Codex auth/config handling inside the container requires careful minimal exposure of host credentials.
 
 ## Operational Notes
 
 - Operators launch the workflow through `bash run-task-loop-guarded.sh` from this subproject checkout.
 - The host run fails fast when the principal checkout is dirty or when the container does not export the required task metadata and patch artifacts.
-- A successful run leaves the principal checkout unchanged, imports into an `agent/<task-id>-<timestamp>` branch in the leased worktree, and prints the exact review, merge, cherry-pick, and `treehouse return` commands needed for manual follow-up.
+- A successful guarded task imports into an `agent/<task-id>-<timestamp>` branch in the leased worktree, merges that branch back into the principal checkout, and returns the lease before any later task starts.
 
 ## Rejected Alternatives
 

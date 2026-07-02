@@ -4,16 +4,18 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKDIR="$(pwd)"
 TASKS_FILE=""
+MAX_TASKS=1
 
 TREEHOUSE_CMD="${TREEHOUSE_CMD:-treehouse}"
 DOCKER_CMD="${DOCKER_CMD:-docker}"
 RUN_ROOT="${RUN_ROOT:-${TMPDIR:-/tmp}/guarded-task-loop}"
-RUN_ID="$(date +%Y%m%d%H%M%S)-$$"
-RUN_DIR="$RUN_ROOT/$RUN_ID"
-ARTIFACTS_DIR="$RUN_DIR/artifacts"
+SESSION_ID="$(date +%Y%m%d%H%M%S)-$$"
+RUN_ID=""
+RUN_DIR=""
+ARTIFACTS_DIR=""
 LATEST_LINK="$RUN_ROOT/latest"
-SNAPSHOT_REPO="$RUN_DIR/snapshot/repo"
-SEED_DIR="$RUN_DIR/codex-seed"
+SNAPSHOT_REPO=""
+SEED_DIR=""
 
 GUARD_IMAGE_TAG="${GUARD_IMAGE_TAG:-skills-guarded-task-loop:latest}"
 GUARD_IMAGE_CONTEXT="${GUARD_IMAGE_CONTEXT:-$SCRIPT_DIR/guarded-container}"
@@ -27,19 +29,20 @@ CONTAINER_AGENT_CMD="${CONTAINER_AGENT_CMD:-codex exec --dangerously-bypass-appr
 
 LEASED_WORKTREE_PATH=""
 RELEASE_LEASE_ON_EXIT=1
+IMPORTED_BRANCH_NAME=""
 
 print_help() {
   cat <<EOF
-Usage: $(basename "$0") [--help]
+Usage: $(basename "$0") [--help] [--max-tasks <count>]
 
-Processes exactly one ready or planned task per invocation.
+Processes one ready or planned task by default, or up to the caller-selected limit.
 
 Flow:
   1. Verify the principal checkout is clean and the repository task plan has runnable work.
   2. Lease an isolated treehouse worktree and clone it into a disposable snapshot repo.
   3. Run the guarded container with a writable snapshot mount and a narrow /artifacts mount.
   4. Import exported patches into agent/<task-id>-<timestamp> in the leased worktree.
-  5. Print review, merge, cherry-pick, and treehouse return commands, then stop.
+  5. Merge the imported branch back into the principal checkout, return the lease, and repeat from a fresh worktree until the task limit is reached or no runnable tasks remain.
 
 Important environment overrides:
   TREEHOUSE_CMD         treehouse executable to use
@@ -57,8 +60,7 @@ Artifacts written under RUN_ROOT include:
   last-commit-message.txt
   patches/*.patch
 
-After a successful run, return the leased worktree with:
-  treehouse return "<leased-worktree>"
+The default behavior is still one task per invocation. Use --max-tasks to raise the limit explicitly.
 EOF
 }
 
@@ -195,6 +197,44 @@ sanitize_branch_component() {
   printf '%s\n' "$sanitized"
 }
 
+parse_args() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+    -h | --help)
+      print_help
+      exit 0
+      ;;
+    --max-tasks)
+      if [ "$#" -lt 2 ]; then
+        echo "--max-tasks requires a positive integer value."
+        exit 1
+      fi
+      MAX_TASKS="$2"
+      shift 2
+      ;;
+    *)
+      echo "Unknown argument: $1"
+      exit 1
+      ;;
+    esac
+  done
+
+  if ! [[ "$MAX_TASKS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "--max-tasks must be a positive integer."
+    exit 1
+  fi
+}
+
+set_iteration_paths() {
+  local iteration="$1"
+
+  RUN_ID="${SESSION_ID}-task${iteration}"
+  RUN_DIR="$RUN_ROOT/$RUN_ID"
+  ARTIFACTS_DIR="$RUN_DIR/artifacts"
+  SNAPSHOT_REPO="$RUN_DIR/snapshot/repo"
+  SEED_DIR="$RUN_DIR/codex-seed"
+}
+
 copy_codex_seed() {
   local source_home="$HOME/.codex"
   local rel_path
@@ -296,15 +336,17 @@ run_guarded_container() {
 }
 
 import_patches_into_branch() {
-  local lease_base_sha="$1"
   local task_id_raw
   local task_id_safe
   local branch_name
-  local current_branch
   local patch_files=()
-  local branch_tip
 
   require_file "$ARTIFACTS_DIR/selected-task-id.txt" "selected-task-id.txt was not created."
+
+  if [ ! -d "$ARTIFACTS_DIR/patches" ]; then
+    echo "No exported patches were produced."
+    exit 1
+  fi
 
   mapfile -t patch_files < <(find "$ARTIFACTS_DIR/patches" -maxdepth 1 -type f -name '*.patch' | sort)
   if [ "${#patch_files[@]}" -eq 0 ]; then
@@ -316,46 +358,51 @@ import_patches_into_branch() {
 
   task_id_raw="$(head -n 1 "$ARTIFACTS_DIR/selected-task-id.txt" | tr -d '\r')"
   task_id_safe="$(sanitize_branch_component "$task_id_raw")"
-  branch_name="agent/${task_id_safe}-${RUN_ID}"
+  IMPORTED_BRANCH_NAME="agent/${task_id_safe}-${RUN_ID}"
 
-  git -C "$LEASED_WORKTREE_PATH" switch -c "$branch_name" >/dev/null 2>&1
+  git -C "$LEASED_WORKTREE_PATH" switch -c "$IMPORTED_BRANCH_NAME" >/dev/null 2>&1
   git -C "$LEASED_WORKTREE_PATH" am "${patch_files[@]}" >/dev/null 2>&1
-  branch_tip="$(git -C "$LEASED_WORKTREE_PATH" rev-parse HEAD)"
+}
 
-  current_branch="$(git branch --show-current)"
-  if [ -z "$current_branch" ]; then
-    current_branch="<target-branch>"
+merge_branch_into_principal() {
+  local branch_name="$1"
+
+  git -C "$WORKDIR" merge --ff-only "$branch_name" >/dev/null 2>&1
+}
+
+release_lease() {
+  if [ -n "$LEASED_WORKTREE_PATH" ]; then
+    "$TREEHOUSE_CMD" return "$LEASED_WORKTREE_PATH" >/dev/null 2>&1 || true
+    LEASED_WORKTREE_PATH=""
+  fi
+}
+
+lease_clean_worktree() {
+  LEASED_WORKTREE_PATH="$("$TREEHOUSE_CMD" get --lease --lease-holder "$TREEHOUSE_LEASE_HOLDER:$RUN_ID")"
+  if [ -z "$LEASED_WORKTREE_PATH" ] || [ ! -d "$LEASED_WORKTREE_PATH" ]; then
+    echo "treehouse did not return a valid leased worktree path."
+    exit 1
   fi
 
-  cat <<EOF
-Imported patch series into $branch_name
-Leased worktree: $LEASED_WORKTREE_PATH
-Artifacts: $ARTIFACTS_DIR
+  if [ "$LEASED_WORKTREE_PATH" = "$WORKDIR" ]; then
+    echo "Leased worktree unexpectedly matches the principal checkout."
+    exit 1
+  fi
 
-Review the imported branch:
-  git -C "$LEASED_WORKTREE_PATH" log --oneline --decorate -n 5
-  git -C "$LEASED_WORKTREE_PATH" show --stat "$branch_tip"
+  if ! git -C "$LEASED_WORKTREE_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "Leased path is not a git worktree: $LEASED_WORKTREE_PATH"
+    exit 1
+  fi
 
-Merge from your principal checkout:
-  git switch "$current_branch"
-  git merge --no-ff "$branch_name"
-
-Cherry-pick instead:
-  git cherry-pick "$lease_base_sha..$branch_name"
-
-Return the leased worktree when finished:
-  treehouse return "$LEASED_WORKTREE_PATH"
-EOF
+  if [ -n "$(git -C "$LEASED_WORKTREE_PATH" status --short)" ]; then
+    echo "Leased worktree is not clean: $LEASED_WORKTREE_PATH"
+    exit 1
+  fi
 }
 
 trap cleanup EXIT
 
-case "${1:-}" in
-  -h|--help)
-    print_help
-    exit 0
-    ;;
-esac
+parse_args "$@"
 
 if ! find_task_plan_file; then
   echo "No task plan found in docs/TASKS.md or docs/tasks/*.md. Run task-planner first."
@@ -367,40 +414,34 @@ if has_uncommitted_changes; then
   exit 1
 fi
 
-if ! find_runnable_task_plan_file; then
-  echo "No ready/planned tasks found. Finished."
-  exit 0
-fi
-
-mkdir -p "$ARTIFACTS_DIR"
-ln -sfn "$ARTIFACTS_DIR" "$LATEST_LINK"
-copy_codex_seed
-write_prompt_file
 ensure_image
 
-LEASED_WORKTREE_PATH="$("$TREEHOUSE_CMD" get --lease --lease-holder "$TREEHOUSE_LEASE_HOLDER:$RUN_ID")"
-if [ -z "$LEASED_WORKTREE_PATH" ] || [ ! -d "$LEASED_WORKTREE_PATH" ]; then
-  echo "treehouse did not return a valid leased worktree path."
-  exit 1
-fi
+for ((iteration = 1; iteration <= MAX_TASKS; iteration++)); do
+  if ! find_runnable_task_plan_file; then
+    echo "No ready/planned tasks found. Finished."
+    exit 0
+  fi
 
-if [ "$LEASED_WORKTREE_PATH" = "$WORKDIR" ]; then
-  echo "Leased worktree unexpectedly matches the principal checkout."
-  exit 1
-fi
+  echo ""
+  echo "==> Guarded task iteration $iteration/$MAX_TASKS"
 
-if ! git -C "$LEASED_WORKTREE_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  echo "Leased path is not a git worktree: $LEASED_WORKTREE_PATH"
-  exit 1
-fi
+  set_iteration_paths "$iteration"
+  mkdir -p "$ARTIFACTS_DIR"
+  ln -sfn "$ARTIFACTS_DIR" "$LATEST_LINK"
+  copy_codex_seed
+  write_prompt_file
+  lease_clean_worktree
 
-if [ -n "$(git -C "$LEASED_WORKTREE_PATH" status --short)" ]; then
-  echo "Leased worktree is not clean: $LEASED_WORKTREE_PATH"
-  exit 1
-fi
+  prepare_snapshot_repo
+  run_guarded_container
 
-prepare_snapshot_repo
-run_guarded_container
-LEASE_BASE_SHA="$(git -C "$LEASED_WORKTREE_PATH" rev-parse HEAD)"
-import_patches_into_branch "$LEASE_BASE_SHA"
-RELEASE_LEASE_ON_EXIT=0
+  import_patches_into_branch
+  merge_branch_into_principal "$IMPORTED_BRANCH_NAME"
+  echo "Merged $IMPORTED_BRANCH_NAME into $(git -C "$WORKDIR" branch --show-current)"
+
+  RELEASE_LEASE_ON_EXIT=0
+  release_lease
+  RELEASE_LEASE_ON_EXIT=1
+done
+
+echo "Reached max task limit (--max-tasks $MAX_TASKS). Stopping."

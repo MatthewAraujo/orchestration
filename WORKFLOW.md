@@ -25,7 +25,7 @@ For narrowly scoped follow-up fixes where the requirement is already explicit an
 - Read `docs/PRD.md` and `docs/TASKS.md` before changing code.
 - Keep the existing host-native task runner outside this subproject unchanged.
 - Prefer small shell changes with explicit failure checks.
-- Keep the guarded runner limited to one task per invocation.
+- Keep the guarded container contract limited to one task per guarded run. If the host runner loops across multiple tasks, each iteration must start from a fresh leased worktree after merging the previous imported branch into the principal checkout.
 - Treat the principal checkout as read-only from the guarded workflow's perspective.
 - Validate shell changes with `bash -n` and the repository black-box tests when feasible.
 
