@@ -2,23 +2,23 @@
 
 ## Source Context
 
-- `orchestration/PROJECT.md`
+- `PROJECT.md`
 - `WORKFLOW.md`
 - `AGENTS.md`
-- `orchestration/docs/PRD.md`
-- `orchestration/docs/adr/0001-guarded-task-loop-container.md`
+- `docs/PRD.md`
+- `docs/adr/0001-guarded-task-loop-container.md`
 - `scripts/run-task-loop.sh`
 
 Relevant repository areas:
 
 - `scripts/` for the existing host-native task runner and new guarded entry point
-- `orchestration/` for the new guarded host runner, container assets, and helper scripts
-- `orchestration/docs/` for workflow and design records
-- `orchestration/tests/` for black-box shell verification
+- repository root for the guarded host runner and local support directories
+- `docs/` for workflow and design records
+- `tests/` for black-box shell verification
 
 ## Implementation Goal
 
-Add a guarded task runner under `orchestration/` that executes exactly one planned or ready task inside a hardened ephemeral Docker container seeded from a leased `treehouse` worktree, then imports the resulting patch series into a named branch in the leased worktree and stops for manual review.
+Add a guarded task runner in this subproject that executes exactly one planned or ready task inside a hardened ephemeral Docker container seeded from a leased `treehouse` worktree, then imports the resulting patch series into a named branch in the leased worktree and stops for manual review.
 
 ## Non-Goals
 
@@ -60,7 +60,7 @@ Create a repository-local black-box test harness for guarded shell orchestration
 
 Affected files / areas:
 
-- `orchestration/tests/`
+- `tests/`
 - any lightweight helper fixtures needed for stub execution
 
 Test-first plan:
@@ -88,11 +88,11 @@ Ready when: T1 is done and the black-box seam is in place.
 
 Objective:
 
-Add `scripts/run-task-loop-guarded.sh` to validate prerequisites, lease a `treehouse` worktree, create a disposable repository snapshot, run one guarded container task, create an integration branch, import patches, and print next commands.
+Add `run-task-loop-guarded.sh` to validate prerequisites, lease a `treehouse` worktree, create a disposable repository snapshot, run one guarded container task, create an integration branch, import patches, and print next commands.
 
 Affected files / areas:
 
-- `orchestration/run-task-loop-guarded.sh`
+- `run-task-loop-guarded.sh`
 
 Test-first plan:
 
@@ -124,8 +124,8 @@ Add a hardened Docker image and container helper that run the agent in the snaps
 
 Affected files / areas:
 
-- `orchestration/` guarded Dockerfile location
-- `orchestration/` guarded container helper script
+- `guarded-container/Dockerfile`
+- `guarded-container/entrypoint.sh`
 
 Test-first plan:
 
@@ -157,9 +157,9 @@ Document how to invoke the guarded runner, how review/merge works, and which saf
 
 Affected files / areas:
 
-- `orchestration/PROJECT.md`
-- `orchestration/docs/PRD.md`
-- `orchestration/docs/adr/0001-guarded-task-loop-container.md`
+- `PROJECT.md`
+- `docs/PRD.md`
+- `docs/adr/0001-guarded-task-loop-container.md`
 - any inline script usage output or comments
 
 Test-first plan:
@@ -195,8 +195,8 @@ Completion signal:
 
 Expected commands:
 
-- `bash orchestration/tests/run-task-loop-guarded.bash`
-- `bash -n scripts/run-task-loop-guarded.sh`
+- `bash tests/run-task-loop-guarded.bash`
+- `bash -n run-task-loop-guarded.sh`
 - `bash -n <container-helper-script>`
 - optional `docker build ...`
 

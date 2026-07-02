@@ -4,7 +4,7 @@
 
 ## Solution
 
-Add a new guarded workflow, `orchestration/run-task-loop-guarded.sh`, that runs exactly one runnable task per invocation inside a hardened ephemeral Docker container. All new implementation assets for this guarded workflow must live under a new `orchestration/` directory. The guarded flow must lease an isolated git worktree through `treehouse`, create a disposable container-local copy of that worktree, run the agent there, export results as a `git format-patch` series, and import the patches into a named integration branch in the leased worktree. The script must stop after import and print explicit review and merge commands instead of auto-merging into the principal checkout.
+Add a new guarded workflow, `run-task-loop-guarded.sh`, that runs exactly one runnable task per invocation inside a hardened ephemeral Docker container. All guarded workflow assets for this subproject must live in this repository root and its local support directories. The guarded flow must lease an isolated git worktree through `treehouse`, create a disposable container-local copy of that worktree, run the agent there, export results as a `git format-patch` series, and import the patches into a named integration branch in the leased worktree. The script must stop after import and print explicit review and merge commands instead of auto-merging into the principal checkout.
 
 ## User Stories
 
@@ -26,7 +26,7 @@ Add a new guarded workflow, `orchestration/run-task-loop-guarded.sh`, that runs 
 
 ## Acceptance Criteria
 
-- `AC-1`: The repository contains a new guarded entry point, `orchestration/run-task-loop-guarded.sh`, all new guarded workflow software lives under `orchestration/`, and the existing `scripts/run-task-loop.sh` behavior is unchanged.
+- `AC-1`: The repository contains a guarded entry point at `run-task-loop-guarded.sh`, all guarded workflow software lives in this subproject, and the existing parent-repository `scripts/run-task-loop.sh` behavior is unchanged.
 - `AC-2`: The guarded flow requires `treehouse` and `docker`, obtains a leased worktree, and never gives the agent a writable bind mount of the principal or leased worktree.
 - `AC-3`: The guarded flow creates a disposable container-local repository copy and uses Docker hardening defaults: `--network none` by default, `--cap-drop=ALL`, `--security-opt no-new-privileges`, non-root runtime, and resource limits.
 - `AC-4`: The guarded flow exports task results from the container as `git format-patch` output plus task metadata, and imports them into a branch named `agent/<task-id>-<timestamp>` in the leased worktree.
@@ -68,6 +68,7 @@ Add a new guarded workflow, `orchestration/run-task-loop-guarded.sh`, that runs 
 
 - The guard-container model intentionally trades some speed and convenience for isolation.
 - Enabling network access later should remain an explicit override because it materially changes the risk profile, especially if Codex auth material is exposed read-only inside the container.
+- In practice, the current hosted Codex path requires that explicit network override. The default `GUARD_NETWORK_MODE=none` blocks remote API access and therefore cannot complete a live Codex run on its own.
 - The implemented runner now exposes `--help` as a concise operator summary for invocation, exported artifacts, and key environment overrides.
 - Successful runs currently require three container-to-host artifacts: `selected-task-id.txt`, `last-commit-message.txt`, and at least one `patches/*.patch` file.
 - The host stores each run under `${TMPDIR:-/tmp}/guarded-task-loop/<timestamp-pid>/` and refreshes a `latest` symlink to the newest artifact directory for inspection.

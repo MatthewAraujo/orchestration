@@ -76,12 +76,15 @@ for a concise operator-facing summary of the runtime contract and supported over
 
 - Only git history crosses back from the container boundary; untracked build artifacts and caches do not persist unless they are committed and exported as patches.
 - The container runs with `--network none` by default, `--cap-drop=ALL`, `--security-opt no-new-privileges`, a non-root user, and resource limits.
+- Hosted Codex runs need an explicit network override such as `GUARD_NETWORK_MODE=bridge`; the default `none` mode blocks remote model access by design.
 - Successful runs require both exported patches and task metadata artifacts, including `selected-task-id.txt` and `last-commit-message.txt`.
 - The principal checkout stays untouched; imports land only in the leased worktree until the user reviews and merges them manually.
 - The runner leaves artifacts under `${TMPDIR:-/tmp}/guarded-task-loop/` and refreshes a `latest` symlink for inspection.
+- Live orchestration validation must be driven from the host runner. A task executing inside the guarded container cannot itself verify host-only prerequisites such as `treehouse` or the host Docker CLI.
 
 ## Related Docs
 
+- [Workflow](./WORKFLOW.md)
 - [Parent Workflow](../WORKFLOW.md)
 - [Context](./CONTEXT.md)
 - [PRD](./docs/PRD.md)

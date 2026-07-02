@@ -27,3 +27,8 @@ _Avoid_: Shared volume, output folder
 **Integration Branch**:
 The named branch created in the leased worktree, using the `agent/<task-id>-<timestamp>` pattern, that receives imported patch history for review and later merge.
 _Avoid_: Result branch, merged branch
+
+## Implementation Discoveries
+
+- The default `GUARD_NETWORK_MODE=none` is safe, but it prevents hosted Codex from reaching remote APIs. For the current OpenAI-backed Codex path, real runs require an explicit network override such as `GUARD_NETWORK_MODE=bridge`.
+- A guarded task running inside the container cannot validate host-only prerequisites like `treehouse` or the host Docker CLI because those tools are intentionally outside the container boundary. End-to-end orchestration validation must therefore be initiated and judged from the host runner, not from an in-container follow-up task.
