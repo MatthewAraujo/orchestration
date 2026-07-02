@@ -1,0 +1,365 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+TARGET_SCRIPT="$REPO_ROOT/run-task-loop-guarded.sh"
+
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+
+assert_contains() {
+  local haystack="$1"
+  local needle="$2"
+
+  [[ "$haystack" == *"$needle"* ]] || fail "expected output to contain: $needle"
+}
+
+assert_not_contains() {
+  local haystack="$1"
+  local needle="$2"
+
+  [[ "$haystack" != *"$needle"* ]] || fail "expected output to omit: $needle"
+}
+
+assert_file_exists() {
+  local path="$1"
+
+  [ -f "$path" ] || fail "expected file to exist: $path"
+}
+
+create_repo() {
+  local repo_dir="$1"
+
+  mkdir -p "$repo_dir/docs"
+  git -C "$repo_dir" init -b main >/dev/null
+  git -C "$repo_dir" config user.email "test@example.com"
+  git -C "$repo_dir" config user.name "Guard Test"
+
+  cat >"$repo_dir/docs/TASKS.md" <<'EOF'
+## T1 — Guarded task
+
+Status: ready
+EOF
+
+  git -C "$repo_dir" add docs/TASKS.md
+  git -C "$repo_dir" commit -m "Initial task plan" >/dev/null
+}
+
+create_leased_worktree() {
+  local repo_dir="$1"
+  local leased_dir="$2"
+
+  git -C "$repo_dir" worktree add --detach "$leased_dir" HEAD >/dev/null 2>&1
+}
+
+write_treehouse_stub() {
+  local bin_dir="$1"
+
+  cat >"$bin_dir/treehouse" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+printf '%s\n' "$*" >>"$STUB_LOG_DIR/treehouse.log"
+
+case "${1:-}" in
+  get)
+    printf '%s\n' "$LEASED_WORKTREE"
+    ;;
+  return)
+    :
+    ;;
+  *)
+    echo "unsupported treehouse invocation: $*" >&2
+    exit 1
+    ;;
+esac
+EOF
+
+  chmod +x "$bin_dir/treehouse"
+}
+
+write_docker_stub() {
+  local bin_dir="$1"
+
+  cat >"$bin_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+subcommand="${1:-}"
+shift || true
+
+extract_mount_src() {
+  local spec="$1"
+  local dst="$2"
+  IFS=',' read -r -a parts <<<"$spec"
+  local src_value=""
+  local dst_value=""
+  local item
+  for item in "${parts[@]}"; do
+    case "$item" in
+      src=*)
+        src_value="${item#src=}"
+        ;;
+      dst=*)
+        dst_value="${item#dst=}"
+        ;;
+    esac
+  done
+
+  if [ "$dst_value" = "$dst" ]; then
+    printf '%s\n' "$src_value"
+  fi
+}
+
+case "$subcommand" in
+  image)
+    if [ "${1:-}" = "inspect" ]; then
+      exit 1
+    fi
+    ;;
+  build)
+    printf 'build %s\n' "$*" >>"$STUB_LOG_DIR/docker.log"
+    exit 0
+    ;;
+  run)
+    printf 'run %s\n' "$*" >>"$STUB_LOG_DIR/docker.log"
+    artifacts_dir=""
+    snapshot_dir=""
+
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --mount)
+          mount_spec="$2"
+          maybe_artifacts="$(extract_mount_src "$mount_spec" /artifacts || true)"
+          maybe_snapshot="$(extract_mount_src "$mount_spec" /workspace/repo || true)"
+          if [ -n "$maybe_artifacts" ]; then
+            artifacts_dir="$maybe_artifacts"
+          fi
+          if [ -n "$maybe_snapshot" ]; then
+            snapshot_dir="$maybe_snapshot"
+          fi
+          shift 2
+          ;;
+        *)
+          shift
+          ;;
+      esac
+    done
+
+    [ -n "$artifacts_dir" ] || {
+      echo "artifacts mount missing" >&2
+      exit 1
+    }
+
+    [ -n "$snapshot_dir" ] || {
+      echo "snapshot mount missing" >&2
+      exit 1
+    }
+
+    case "${DOCKER_STUB_MODE:-success}" in
+      success)
+        git -C "$snapshot_dir" config user.email "stub@example.com"
+        git -C "$snapshot_dir" config user.name "Docker Stub"
+        mkdir -p "$snapshot_dir/docs/task-runs"
+        printf 'Task completed inside stub container.\n' >"$snapshot_dir/docs/task-runs/T1-summary.md"
+        printf '\nProgress recorded by guarded runner.\n' >>"$snapshot_dir/docs/TASKS.md"
+        git -C "$snapshot_dir" add docs/TASKS.md docs/task-runs/T1-summary.md
+        git -C "$snapshot_dir" commit -m "Stub guarded change" >/dev/null
+        mkdir -p "$artifacts_dir/patches"
+        git -C "$snapshot_dir" format-patch --output-directory "$artifacts_dir/patches" HEAD^..HEAD >/dev/null
+        printf 'T1\n' >"$artifacts_dir/selected-task-id.txt"
+        printf 'Stub guarded change\n' >"$artifacts_dir/last-commit-message.txt"
+        ;;
+      missing-commit-message)
+        git -C "$snapshot_dir" config user.email "stub@example.com"
+        git -C "$snapshot_dir" config user.name "Docker Stub"
+        mkdir -p "$snapshot_dir/docs/task-runs"
+        printf 'Task completed inside stub container.\n' >"$snapshot_dir/docs/task-runs/T1-summary.md"
+        printf '\nProgress recorded by guarded runner.\n' >>"$snapshot_dir/docs/TASKS.md"
+        git -C "$snapshot_dir" add docs/TASKS.md docs/task-runs/T1-summary.md
+        git -C "$snapshot_dir" commit -m "Stub guarded change" >/dev/null
+        mkdir -p "$artifacts_dir/patches"
+        git -C "$snapshot_dir" format-patch --output-directory "$artifacts_dir/patches" HEAD^..HEAD >/dev/null
+        printf 'T1\n' >"$artifacts_dir/selected-task-id.txt"
+        ;;
+      missing-patch)
+        printf 'T1\n' >"$artifacts_dir/selected-task-id.txt"
+        ;;
+      *)
+        echo "unsupported DOCKER_STUB_MODE=${DOCKER_STUB_MODE:-}" >&2
+        exit 1
+        ;;
+    esac
+    exit 0
+    ;;
+  *)
+    echo "unsupported docker invocation: $subcommand $*" >&2
+    exit 1
+    ;;
+esac
+EOF
+
+  chmod +x "$bin_dir/docker"
+}
+
+run_guarded_script() {
+  local repo_dir="$1"
+  local leased_dir="$2"
+  local stub_mode="$3"
+  local run_root="$4"
+  local stub_dir="$5"
+  local log_dir="$6"
+
+  (
+    cd "$repo_dir"
+    PATH="$stub_dir:$PATH" \
+    STUB_LOG_DIR="$log_dir" \
+    LEASED_WORKTREE="$leased_dir" \
+    DOCKER_STUB_MODE="$stub_mode" \
+    RUN_ROOT="$run_root" \
+    bash "$TARGET_SCRIPT"
+  )
+}
+
+test_success_imports_patch_and_prints_commands() {
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  local repo_dir="$tmp_dir/repo"
+  local leased_dir="$tmp_dir/leased"
+  local stub_dir="$tmp_dir/stubs"
+  local log_dir="$tmp_dir/logs"
+  local run_root="$tmp_dir/run-root"
+
+  mkdir -p "$repo_dir" "$stub_dir" "$log_dir" "$run_root"
+  create_repo "$repo_dir"
+  create_leased_worktree "$repo_dir" "$leased_dir"
+  write_treehouse_stub "$stub_dir"
+  write_docker_stub "$stub_dir"
+
+  local output
+  output="$(run_guarded_script "$repo_dir" "$leased_dir" success "$run_root" "$stub_dir" "$log_dir")"
+
+  assert_contains "$output" "Imported patch series into"
+  assert_contains "$output" "treehouse return"
+
+  local treehouse_log
+  treehouse_log="$(cat "$log_dir/treehouse.log")"
+  assert_contains "$treehouse_log" "get --lease --lease-holder guarded-task-loop:"
+  assert_not_contains "$treehouse_log" "return $leased_dir"
+
+  local branch_name
+  branch_name="$(git -C "$repo_dir" for-each-ref --format='%(refname:short)' 'refs/heads/agent/*')"
+  [ -n "$branch_name" ] || fail "expected imported agent branch to exist"
+  assert_contains "$output" "$branch_name"
+
+  local summary_text
+  summary_text="$(git -C "$repo_dir" show "$branch_name:docs/task-runs/T1-summary.md")"
+  assert_contains "$summary_text" "Task completed inside stub container."
+
+  local docker_log
+  docker_log="$(cat "$log_dir/docker.log")"
+  assert_contains "$docker_log" "--network none"
+  assert_contains "$docker_log" "--cap-drop=ALL"
+  assert_contains "$docker_log" "--security-opt no-new-privileges"
+  assert_contains "$docker_log" "dst=/workspace/repo"
+  assert_not_contains "$docker_log" "src=$leased_dir,dst=/workspace/repo"
+
+  assert_file_exists "$run_root/latest/selected-task-id.txt"
+
+  local principal_status
+  principal_status="$(git -C "$repo_dir" status --short)"
+  [ -z "$principal_status" ] || fail "expected principal checkout to remain clean"
+}
+
+test_fails_when_container_exports_no_patch() {
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  local repo_dir="$tmp_dir/repo"
+  local leased_dir="$tmp_dir/leased"
+  local stub_dir="$tmp_dir/stubs"
+  local log_dir="$tmp_dir/logs"
+  local run_root="$tmp_dir/run-root"
+
+  mkdir -p "$repo_dir" "$stub_dir" "$log_dir" "$run_root"
+  create_repo "$repo_dir"
+  create_leased_worktree "$repo_dir" "$leased_dir"
+  write_treehouse_stub "$stub_dir"
+  write_docker_stub "$stub_dir"
+
+  local output=""
+  local status=0
+  set +e
+  output="$(run_guarded_script "$repo_dir" "$leased_dir" missing-patch "$run_root" "$stub_dir" "$log_dir" 2>&1)"
+  status=$?
+  set -e
+
+  [ "$status" -ne 0 ] || fail "expected guarded script to fail when no patches are exported"
+  assert_contains "$output" "No exported patches were produced"
+}
+
+test_fails_when_container_omits_commit_message_artifact() {
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  local repo_dir="$tmp_dir/repo"
+  local leased_dir="$tmp_dir/leased"
+  local stub_dir="$tmp_dir/stubs"
+  local log_dir="$tmp_dir/logs"
+  local run_root="$tmp_dir/run-root"
+
+  mkdir -p "$repo_dir" "$stub_dir" "$log_dir" "$run_root"
+  create_repo "$repo_dir"
+  create_leased_worktree "$repo_dir" "$leased_dir"
+  write_treehouse_stub "$stub_dir"
+  write_docker_stub "$stub_dir"
+
+  local output=""
+  local status=0
+  set +e
+  output="$(run_guarded_script "$repo_dir" "$leased_dir" missing-commit-message "$run_root" "$stub_dir" "$log_dir" 2>&1)"
+  status=$?
+  set -e
+
+  [ "$status" -ne 0 ] || fail "expected guarded script to fail when commit metadata is missing"
+  assert_contains "$output" "last-commit-message.txt was not created."
+}
+
+test_fails_when_principal_checkout_is_dirty() {
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  local repo_dir="$tmp_dir/repo"
+  local leased_dir="$tmp_dir/leased"
+  local stub_dir="$tmp_dir/stubs"
+  local log_dir="$tmp_dir/logs"
+  local run_root="$tmp_dir/run-root"
+
+  mkdir -p "$repo_dir" "$stub_dir" "$log_dir" "$run_root"
+  create_repo "$repo_dir"
+  create_leased_worktree "$repo_dir" "$leased_dir"
+  write_treehouse_stub "$stub_dir"
+  write_docker_stub "$stub_dir"
+  printf 'local dirt\n' >"$repo_dir/local.txt"
+
+  local output=""
+  local status=0
+  set +e
+  output="$(run_guarded_script "$repo_dir" "$leased_dir" success "$run_root" "$stub_dir" "$log_dir" 2>&1)"
+  status=$?
+  set -e
+
+  [ "$status" -ne 0 ] || fail "expected guarded script to reject a dirty principal checkout"
+  assert_contains "$output" "Current checkout has uncommitted changes"
+}
+
+main() {
+  [ -f "$TARGET_SCRIPT" ] || fail "missing target script: $TARGET_SCRIPT"
+  test_success_imports_patch_and_prints_commands
+  test_fails_when_container_exports_no_patch
+  test_fails_when_container_omits_commit_message_artifact
+  test_fails_when_principal_checkout_is_dirty
+  echo "PASS: guarded task loop"
+}
+
+main "$@"
