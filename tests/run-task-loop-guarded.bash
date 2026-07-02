@@ -259,6 +259,17 @@ run_container_entrypoint() {
   )
 }
 
+test_help_prints_usage_and_overrides() {
+  local output
+  output="$(bash "$TARGET_SCRIPT" --help)"
+
+  assert_contains "$output" "Usage: run-task-loop-guarded.sh"
+  assert_contains "$output" "Processes exactly one ready or planned task per invocation."
+  assert_contains "$output" "GUARD_IMAGE_TAG"
+  assert_contains "$output" "CONTAINER_AGENT_CMD"
+  assert_contains "$output" "treehouse return"
+}
+
 test_success_imports_patch_and_prints_commands() {
   local tmp_dir
   tmp_dir="$(mktemp -d)"
@@ -422,6 +433,7 @@ EOF
 main() {
   [ -f "$TARGET_SCRIPT" ] || fail "missing target script: $TARGET_SCRIPT"
   [ -f "$TARGET_ENTRYPOINT" ] || fail "missing target entrypoint: $TARGET_ENTRYPOINT"
+  test_help_prints_usage_and_overrides
   test_success_imports_patch_and_prints_commands
   test_fails_when_container_exports_no_patch
   test_fails_when_container_omits_commit_message_artifact

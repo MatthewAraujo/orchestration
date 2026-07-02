@@ -44,6 +44,12 @@ The existing host-native script remains available as the explicit unsafe path.
 - The guarded path processes one task per invocation, because unmerged task-plan updates would make later task selection unreliable.
 - Codex auth/config handling inside the container requires careful minimal exposure of host credentials.
 
+## Operational Notes
+
+- Operators launch the workflow through `bash orchestration/run-task-loop-guarded.sh` from the repository root, or `bash run-task-loop-guarded.sh` from this subproject.
+- The host run fails fast when the principal checkout is dirty or when the container does not export the required task metadata and patch artifacts.
+- A successful run leaves the principal checkout unchanged, imports into an `agent/<task-id>-<timestamp>` branch in the leased worktree, and prints the exact review, merge, cherry-pick, and `treehouse return` commands needed for manual follow-up.
+
 ## Rejected Alternatives
 
 ### Devcontainer with writable bind mount

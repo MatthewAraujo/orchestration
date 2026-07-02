@@ -148,7 +148,7 @@ Completion signal:
 
 ## T4 — Document guarded usage and operational caveats
 
-Status: ready
+Status: done
 Ready when: T2 and T3 are done so documentation can match actual guarded behavior.
 
 Objective:

@@ -14,6 +14,37 @@ This subproject contains guarded task-loop orchestration assets used to run AI-a
 
 - `../scripts/run-task-loop.sh`: existing host-native task loop that runs an agent directly in the current checkout.
 - `./run-task-loop-guarded.sh`: guarded task runner that leases a disposable `treehouse` worktree, runs the agent inside a hardened container, and imports results back as patch-based git history.
+- `./guarded-container/`: default Codex-compatible image and entrypoint used by the guarded runner.
+
+## Guarded Runner Usage
+
+Run the guarded path from this subproject with:
+
+```bash
+bash run-task-loop-guarded.sh
+```
+
+Preconditions:
+
+- the current checkout must be clean;
+- `docs/TASKS.md` must contain at least one `Status: ready` or `Status: planned` task;
+- `treehouse` and `docker` must be available.
+
+The runner processes exactly one task per invocation. On success it:
+
+- leases an isolated worktree through `treehouse`;
+- clones that worktree into a disposable snapshot repository for the container;
+- builds `skills-guarded-task-loop:latest` on demand from `guarded-container/`;
+- imports exported patches into `agent/<task-id>-<timestamp>` in the leased worktree;
+- prints the exact review, merge, cherry-pick, and `treehouse return` commands, then stops.
+
+Useful overrides:
+
+- `GUARD_IMAGE_TAG`, `GUARD_IMAGE_CONTEXT`, `GUARD_DOCKERFILE`
+- `GUARD_NETWORK_MODE`
+- `CONTAINER_AGENT_CMD`
+- `TREEHOUSE_CMD`, `DOCKER_CMD`
+- `RUN_ROOT`
 
 ## Development Conventions
 
@@ -32,6 +63,22 @@ Guarded task-loop changes are expected to be validated with:
 - direct script execution against stubbed `treehouse` and `docker` commands;
 - targeted `bash -n` syntax checks for shell scripts;
 - optional `docker build` verification for the guarded runner image.
+
+The guarded runner also exposes:
+
+```bash
+bash run-task-loop-guarded.sh --help
+```
+
+for a concise operator-facing summary of the runtime contract and supported overrides.
+
+## Operational Caveats
+
+- Only git history crosses back from the container boundary; untracked build artifacts and caches do not persist unless they are committed and exported as patches.
+- The container runs with `--network none` by default, `--cap-drop=ALL`, `--security-opt no-new-privileges`, a non-root user, and resource limits.
+- Successful runs require both exported patches and task metadata artifacts, including `selected-task-id.txt` and `last-commit-message.txt`.
+- The principal checkout stays untouched; imports land only in the leased worktree until the user reviews and merges them manually.
+- The runner leaves artifacts under `${TMPDIR:-/tmp}/guarded-task-loop/` and refreshes a `latest` symlink for inspection.
 
 ## Related Docs
 

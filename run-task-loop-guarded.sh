@@ -27,6 +27,40 @@ CONTAINER_AGENT_CMD="${CONTAINER_AGENT_CMD:-codex exec --dangerously-bypass-appr
 LEASED_WORKTREE_PATH=""
 RELEASE_LEASE_ON_EXIT=1
 
+print_help() {
+  cat <<EOF
+Usage: $(basename "$0") [--help]
+
+Processes exactly one ready or planned task per invocation.
+
+Flow:
+  1. Verify the principal checkout is clean and docs/TASKS.md has runnable work.
+  2. Lease an isolated treehouse worktree and clone it into a disposable snapshot repo.
+  3. Run the guarded container with a writable snapshot mount and a narrow /artifacts mount.
+  4. Import exported patches into agent/<task-id>-<timestamp> in the leased worktree.
+  5. Print review, merge, cherry-pick, and treehouse return commands, then stop.
+
+Important environment overrides:
+  TREEHOUSE_CMD         treehouse executable to use
+  DOCKER_CMD            docker executable to use
+  GUARD_IMAGE_TAG       guarded container image tag
+  GUARD_IMAGE_CONTEXT   build context for the guarded image
+  GUARD_DOCKERFILE      Dockerfile for the guarded image
+  GUARD_NETWORK_MODE    docker network mode; defaults to none
+  CONTAINER_AGENT_CMD   command executed inside the container
+  OPENAI_API_KEY        optional API key passed through to the container
+
+Artifacts written under RUN_ROOT include:
+  prompt.md
+  selected-task-id.txt
+  last-commit-message.txt
+  patches/*.patch
+
+After a successful run, return the leased worktree with:
+  treehouse return "<leased-worktree>"
+EOF
+}
+
 cleanup() {
   local exit_code=$?
 
@@ -228,6 +262,13 @@ EOF
 }
 
 trap cleanup EXIT
+
+case "${1:-}" in
+  -h|--help)
+    print_help
+    exit 0
+    ;;
+esac
 
 require_file "$TASKS_FILE" "docs/TASKS.md not found. Run task-planner first."
 

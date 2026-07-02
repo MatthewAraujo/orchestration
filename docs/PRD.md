@@ -68,3 +68,6 @@ Add a new guarded workflow, `orchestration/run-task-loop-guarded.sh`, that runs 
 
 - The guard-container model intentionally trades some speed and convenience for isolation.
 - Enabling network access later should remain an explicit override because it materially changes the risk profile, especially if Codex auth material is exposed read-only inside the container.
+- The implemented runner now exposes `--help` as a concise operator summary for invocation, exported artifacts, and key environment overrides.
+- Successful runs currently require three container-to-host artifacts: `selected-task-id.txt`, `last-commit-message.txt`, and at least one `patches/*.patch` file.
+- The host stores each run under `${TMPDIR:-/tmp}/guarded-task-loop/<timestamp-pid>/` and refreshes a `latest` symlink to the newest artifact directory for inspection.
