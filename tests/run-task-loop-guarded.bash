@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TARGET_SCRIPT="$REPO_ROOT/run-task-loop-guarded.sh"
+TARGET_ENTRYPOINT="$REPO_ROOT/guarded-container/entrypoint.sh"
 
 fail() {
   echo "FAIL: $*" >&2
@@ -224,6 +225,40 @@ run_guarded_script() {
   )
 }
 
+create_container_repo() {
+  local repo_dir="$1"
+
+  mkdir -p "$repo_dir"
+  git -C "$repo_dir" init -b main >/dev/null
+  git -C "$repo_dir" config user.email "container-test@example.com"
+  git -C "$repo_dir" config user.name "Container Test"
+  printf 'base\n' >"$repo_dir/base.txt"
+  git -C "$repo_dir" add base.txt
+  git -C "$repo_dir" commit -m "Base commit" >/dev/null
+}
+
+run_container_entrypoint() {
+  local repo_dir="$1"
+  local artifacts_dir="$2"
+  local seed_dir="$3"
+  local agent_cmd="$4"
+
+  mkdir -p "$artifacts_dir" "$seed_dir"
+  printf 'Run exactly one task.\n' >"$artifacts_dir/prompt.md"
+
+  (
+    cd "$repo_dir"
+    AGENT_CMD="$agent_cmd" \
+    HOME="$artifacts_dir/home" \
+    GIT_AUTHOR_NAME="Container Runner" \
+    GIT_AUTHOR_EMAIL="container-runner@example.com" \
+    WORKTREE_DIR="$repo_dir" \
+    ARTIFACTS_DIR="$artifacts_dir" \
+    CODEX_SEED_DIR="$seed_dir" \
+    /usr/bin/env bash "$TARGET_ENTRYPOINT"
+  )
+}
+
 test_success_imports_patch_and_prints_commands() {
   local tmp_dir
   tmp_dir="$(mktemp -d)"
@@ -353,12 +388,45 @@ test_fails_when_principal_checkout_is_dirty() {
   assert_contains "$output" "Current checkout has uncommitted changes"
 }
 
+test_entrypoint_fails_when_agent_commits_without_commit_message_artifact() {
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  local repo_dir="$tmp_dir/repo"
+  local artifacts_dir="$tmp_dir/artifacts"
+  local seed_dir="$tmp_dir/seed"
+  local agent_script="$tmp_dir/agent.sh"
+
+  create_container_repo "$repo_dir"
+
+cat >"$agent_script" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+printf 'agent change\n' > agent.txt
+git add agent.txt
+git commit -m "Agent-owned commit" >/dev/null
+EOF
+  chmod +x "$agent_script"
+
+  local output=""
+  local status=0
+  set +e
+  output="$(run_container_entrypoint "$repo_dir" "$artifacts_dir" "$seed_dir" "bash \"$agent_script\"" 2>&1)"
+  status=$?
+  set -e
+
+  [ "$status" -ne 0 ] || fail "expected entrypoint to fail when agent-created commits omit commit metadata"
+  assert_contains "$output" "Commit message file was not created."
+}
+
 main() {
   [ -f "$TARGET_SCRIPT" ] || fail "missing target script: $TARGET_SCRIPT"
+  [ -f "$TARGET_ENTRYPOINT" ] || fail "missing target entrypoint: $TARGET_ENTRYPOINT"
   test_success_imports_patch_and_prints_commands
   test_fails_when_container_exports_no_patch
   test_fails_when_container_omits_commit_message_artifact
   test_fails_when_principal_checkout_is_dirty
+  test_entrypoint_fails_when_agent_commits_without_commit_message_artifact
   echo "PASS: guarded task loop"
 }
 

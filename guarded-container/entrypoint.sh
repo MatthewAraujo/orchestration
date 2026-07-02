@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-WORKTREE_DIR="/workspace/repo"
-ARTIFACTS_DIR="/artifacts"
-CODEX_SEED_DIR="/seed/codex"
-CODEX_HOME="${HOME:-/home/node}/.codex"
+WORKTREE_DIR="${WORKTREE_DIR:-/workspace/repo}"
+ARTIFACTS_DIR="${ARTIFACTS_DIR:-/artifacts}"
+CODEX_SEED_DIR="${CODEX_SEED_DIR:-/seed/codex}"
+CODEX_HOME="${CODEX_HOME:-${HOME:-/home/node}/.codex}"
 BASELINE_SHA=""
 
 worktree_has_changes() {
@@ -35,6 +35,22 @@ copy_codex_seed() {
   fi
 }
 
+read_commit_message() {
+  if [ ! -s "$ARTIFACTS_DIR/last-commit-message.txt" ]; then
+    echo "Commit message file was not created." >&2
+    exit 1
+  fi
+
+  local commit_message
+  commit_message="$(head -n 1 "$ARTIFACTS_DIR/last-commit-message.txt" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  if [ -z "$commit_message" ]; then
+    echo "Commit message is empty." >&2
+    exit 1
+  fi
+
+  printf '%s\n' "$commit_message"
+}
+
 commit_if_needed() {
   local commit_message
 
@@ -42,17 +58,7 @@ commit_if_needed() {
     return 0
   fi
 
-  if [ ! -s "$ARTIFACTS_DIR/last-commit-message.txt" ]; then
-    echo "Commit message file was not created." >&2
-    exit 1
-  fi
-
-  commit_message="$(head -n 1 "$ARTIFACTS_DIR/last-commit-message.txt" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-  if [ -z "$commit_message" ]; then
-    echo "Commit message is empty." >&2
-    exit 1
-  fi
-
+  commit_message="$(read_commit_message)"
   git add -A
   git commit -m "$commit_message" >/dev/null
 }
@@ -99,4 +105,5 @@ if [ "$(git rev-parse HEAD)" = "$BASELINE_SHA" ]; then
   exit 0
 fi
 
+read_commit_message >/dev/null
 export_patch_series
