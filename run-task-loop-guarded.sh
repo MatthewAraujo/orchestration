@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKDIR="$(pwd)"
-TASKS_FILE="$WORKDIR/docs/TASKS.md"
+TASKS_FILE=""
 
 TREEHOUSE_CMD="${TREEHOUSE_CMD:-treehouse}"
 DOCKER_CMD="${DOCKER_CMD:-docker}"
@@ -15,7 +16,7 @@ SNAPSHOT_REPO="$RUN_DIR/snapshot/repo"
 SEED_DIR="$RUN_DIR/codex-seed"
 
 GUARD_IMAGE_TAG="${GUARD_IMAGE_TAG:-skills-guarded-task-loop:latest}"
-GUARD_IMAGE_CONTEXT="${GUARD_IMAGE_CONTEXT:-$WORKDIR/guarded-container}"
+GUARD_IMAGE_CONTEXT="${GUARD_IMAGE_CONTEXT:-$SCRIPT_DIR/guarded-container}"
 GUARD_DOCKERFILE="${GUARD_DOCKERFILE:-$GUARD_IMAGE_CONTEXT/Dockerfile}"
 GUARD_NETWORK_MODE="${GUARD_NETWORK_MODE:-none}"
 GUARD_MEMORY_LIMIT="${GUARD_MEMORY_LIMIT:-4g}"
@@ -34,7 +35,7 @@ Usage: $(basename "$0") [--help]
 Processes exactly one ready or planned task per invocation.
 
 Flow:
-  1. Verify the principal checkout is clean and docs/TASKS.md has runnable work.
+  1. Verify the principal checkout is clean and the repository task plan has runnable work.
   2. Lease an isolated treehouse worktree and clone it into a disposable snapshot repo.
   3. Run the guarded container with a writable snapshot mount and a narrow /artifacts mount.
   4. Import exported patches into agent/<task-id>-<timestamp> in the leased worktree.
@@ -96,6 +97,91 @@ has_uncommitted_changes() {
   return 1
 }
 
+find_task_plan_file() {
+  local candidate
+  local task_candidates=("$WORKDIR/docs/TASKS.md")
+
+  shopt -s nullglob
+  task_candidates+=("$WORKDIR"/docs/tasks/*.md)
+  shopt -u nullglob
+
+  for candidate in "${task_candidates[@]}"; do
+    if [ -f "$candidate" ]; then
+      TASKS_FILE="$candidate"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+task_plan_has_runnable_status() {
+  local path="$1"
+
+  awk '
+    function normalized_status(value, normalized) {
+      normalized = tolower(value)
+      gsub(/[`[:space:]]/, "", normalized)
+      return normalized
+    }
+
+    {
+      line = $0
+      gsub(/\r/, "", line)
+
+      if (awaiting_status) {
+        status = normalized_status(line)
+        if (status == "ready" || status == "planned") {
+          found = 1
+          exit 0
+        }
+
+        if (status != "") {
+          awaiting_status = 0
+        }
+      }
+
+      if (line ~ /^Status:[[:space:]]*$/) {
+        awaiting_status = 1
+        next
+      }
+
+      if (line ~ /^Status:/) {
+        status = line
+        sub(/^Status:[[:space:]]*/, "", status)
+        status = normalized_status(status)
+        if (status == "ready" || status == "planned") {
+          found = 1
+          exit 0
+        }
+        awaiting_status = 0
+      }
+    }
+
+    END {
+      exit(found ? 0 : 1)
+    }
+  ' "$path"
+}
+
+find_runnable_task_plan_file() {
+  local candidate
+  local task_candidates=("$WORKDIR/docs/TASKS.md")
+
+  shopt -s nullglob
+  task_candidates+=("$WORKDIR"/docs/tasks/*.md)
+  shopt -u nullglob
+
+  for candidate in "${task_candidates[@]}"; do
+    if [ -f "$candidate" ] && task_plan_has_runnable_status "$candidate"; then
+      TASKS_FILE="$candidate"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
 sanitize_branch_component() {
   local raw="$1"
   local sanitized
@@ -132,21 +218,22 @@ Do not rely on previous chat history.
 Follow the repository workflow in `AGENTS.md` and `WORKFLOW.md`.
 
 Goal:
-Execute exactly one next runnable task from `docs/TASKS.md`.
+Execute exactly one next runnable task from the repository task plan.
 
 Required behavior:
 1. Load only the minimal necessary context:
    - `PROJECT.md`, if present
    - `CONTEXT.md`, if present
    - `docs/PRD.md`
-   - `docs/TASKS.md`
+   - `docs/TASKS.md`, if present
+   - `docs/tasks/*.md`, if present
    - relevant ADRs or glossary entries only if needed
 2. Select exactly one task with `Status: ready` or `Status: planned`.
 3. Write the selected task id to `/artifacts/selected-task-id.txt`.
 4. Use test-driven development for that single task only.
 5. Add or update tests when feasible.
 6. Run relevant validation commands when possible.
-7. Update `docs/TASKS.md` with the task status.
+7. Update the task plan file you selected with the task status.
 8. If repository changes should persist, write a short specific commit subject to `/artifacts/last-commit-message.txt`.
 9. Stop after one task.
 10. Do not start the next task.
@@ -270,14 +357,17 @@ case "${1:-}" in
     ;;
 esac
 
-require_file "$TASKS_FILE" "docs/TASKS.md not found. Run task-planner first."
+if ! find_task_plan_file; then
+  echo "No task plan found in docs/TASKS.md or docs/tasks/*.md. Run task-planner first."
+  exit 1
+fi
 
 if has_uncommitted_changes; then
   echo "Current checkout has uncommitted changes. Commit or stash them before running the guarded task loop."
   exit 1
 fi
 
-if ! grep -Eq "Status:[[:space:]]*(ready|planned)" "$TASKS_FILE"; then
+if ! find_runnable_task_plan_file; then
   echo "No ready/planned tasks found. Finished."
   exit 0
 fi

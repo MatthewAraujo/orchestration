@@ -49,6 +49,46 @@ EOF
   git -C "$repo_dir" commit -m "Initial task plan" >/dev/null
 }
 
+create_repo_with_multiline_status() {
+  local repo_dir="$1"
+
+  mkdir -p "$repo_dir/docs"
+  git -C "$repo_dir" init -b main >/dev/null
+  git -C "$repo_dir" config user.email "test@example.com"
+  git -C "$repo_dir" config user.name "Guard Test"
+
+  cat >"$repo_dir/docs/TASKS.md" <<'EOF'
+## T1 — Guarded task
+
+Status:
+
+`ready`
+EOF
+
+  git -C "$repo_dir" add docs/TASKS.md
+  git -C "$repo_dir" commit -m "Initial multiline task plan" >/dev/null
+}
+
+create_repo_with_split_task_plan() {
+  local repo_dir="$1"
+
+  mkdir -p "$repo_dir/docs/tasks"
+  git -C "$repo_dir" init -b main >/dev/null
+  git -C "$repo_dir" config user.email "test@example.com"
+  git -C "$repo_dir" config user.name "Guard Test"
+
+  cat >"$repo_dir/docs/tasks/guarded-task.md" <<'EOF'
+## T1 — Guarded task
+
+Status:
+
+`ready`
+EOF
+
+  git -C "$repo_dir" add docs/tasks/guarded-task.md
+  git -C "$repo_dir" commit -m "Initial split task plan" >/dev/null
+}
+
 create_leased_worktree() {
   local repo_dir="$1"
   local leased_dir="$2"
@@ -160,14 +200,21 @@ case "$subcommand" in
       exit 1
     }
 
+    task_plan_file="$(find "$snapshot_dir/docs" -maxdepth 2 -type f \( -path "$snapshot_dir/docs/TASKS.md" -o -path "$snapshot_dir/docs/tasks/*.md" \) | sort | head -n 1)"
+
+    [ -n "$task_plan_file" ] || {
+      echo "task plan file missing" >&2
+      exit 1
+    }
+
     case "${DOCKER_STUB_MODE:-success}" in
       success)
         git -C "$snapshot_dir" config user.email "stub@example.com"
         git -C "$snapshot_dir" config user.name "Docker Stub"
         mkdir -p "$snapshot_dir/docs/task-runs"
         printf 'Task completed inside stub container.\n' >"$snapshot_dir/docs/task-runs/T1-summary.md"
-        printf '\nProgress recorded by guarded runner.\n' >>"$snapshot_dir/docs/TASKS.md"
-        git -C "$snapshot_dir" add docs/TASKS.md docs/task-runs/T1-summary.md
+        printf '\nProgress recorded by guarded runner.\n' >>"$task_plan_file"
+        git -C "$snapshot_dir" add "$task_plan_file" docs/task-runs/T1-summary.md
         git -C "$snapshot_dir" commit -m "Stub guarded change" >/dev/null
         mkdir -p "$artifacts_dir/patches"
         git -C "$snapshot_dir" format-patch --output-directory "$artifacts_dir/patches" HEAD^..HEAD >/dev/null
@@ -179,8 +226,8 @@ case "$subcommand" in
         git -C "$snapshot_dir" config user.name "Docker Stub"
         mkdir -p "$snapshot_dir/docs/task-runs"
         printf 'Task completed inside stub container.\n' >"$snapshot_dir/docs/task-runs/T1-summary.md"
-        printf '\nProgress recorded by guarded runner.\n' >>"$snapshot_dir/docs/TASKS.md"
-        git -C "$snapshot_dir" add docs/TASKS.md docs/task-runs/T1-summary.md
+        printf '\nProgress recorded by guarded runner.\n' >>"$task_plan_file"
+        git -C "$snapshot_dir" add "$task_plan_file" docs/task-runs/T1-summary.md
         git -C "$snapshot_dir" commit -m "Stub guarded change" >/dev/null
         mkdir -p "$artifacts_dir/patches"
         git -C "$snapshot_dir" format-patch --output-directory "$artifacts_dir/patches" HEAD^..HEAD >/dev/null
@@ -320,6 +367,81 @@ test_success_imports_patch_and_prints_commands() {
   [ -z "$principal_status" ] || fail "expected principal checkout to remain clean"
 }
 
+test_success_imports_patch_with_multiline_status_marker() {
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  local repo_dir="$tmp_dir/repo"
+  local leased_dir="$tmp_dir/leased"
+  local stub_dir="$tmp_dir/stubs"
+  local log_dir="$tmp_dir/logs"
+  local run_root="$tmp_dir/run-root"
+
+  mkdir -p "$repo_dir" "$stub_dir" "$log_dir" "$run_root"
+  create_repo_with_multiline_status "$repo_dir"
+  create_leased_worktree "$repo_dir" "$leased_dir"
+  write_treehouse_stub "$stub_dir"
+  write_docker_stub "$stub_dir"
+
+  local output
+  output="$(run_guarded_script "$repo_dir" "$leased_dir" success "$run_root" "$stub_dir" "$log_dir")"
+
+  assert_contains "$output" "Imported patch series into"
+}
+
+test_success_imports_patch_when_task_plan_is_in_docs_tasks_directory() {
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  local repo_dir="$tmp_dir/repo"
+  local leased_dir="$tmp_dir/leased"
+  local stub_dir="$tmp_dir/stubs"
+  local log_dir="$tmp_dir/logs"
+  local run_root="$tmp_dir/run-root"
+
+  mkdir -p "$repo_dir" "$stub_dir" "$log_dir" "$run_root"
+  create_repo_with_split_task_plan "$repo_dir"
+  create_leased_worktree "$repo_dir" "$leased_dir"
+  write_treehouse_stub "$stub_dir"
+  write_docker_stub "$stub_dir"
+
+  local output
+  output="$(run_guarded_script "$repo_dir" "$leased_dir" success "$run_root" "$stub_dir" "$log_dir")"
+
+  assert_contains "$output" "Imported patch series into"
+
+  local branch_name
+  branch_name="$(git -C "$repo_dir" for-each-ref --format='%(refname:short)' 'refs/heads/agent/*')"
+  [ -n "$branch_name" ] || fail "expected imported agent branch to exist"
+
+  local task_plan_text
+  task_plan_text="$(git -C "$repo_dir" show "$branch_name:docs/tasks/guarded-task.md")"
+  assert_contains "$task_plan_text" "Progress recorded by guarded runner."
+}
+
+test_uses_runner_container_assets_when_called_from_another_repo() {
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  local repo_dir="$tmp_dir/repo"
+  local leased_dir="$tmp_dir/leased"
+  local stub_dir="$tmp_dir/stubs"
+  local log_dir="$tmp_dir/logs"
+  local run_root="$tmp_dir/run-root"
+
+  mkdir -p "$repo_dir" "$stub_dir" "$log_dir" "$run_root"
+  create_repo "$repo_dir"
+  create_leased_worktree "$repo_dir" "$leased_dir"
+  write_treehouse_stub "$stub_dir"
+  write_docker_stub "$stub_dir"
+
+  local output
+  output="$(run_guarded_script "$repo_dir" "$leased_dir" success "$run_root" "$stub_dir" "$log_dir")"
+  assert_contains "$output" "Imported patch series into"
+
+  local docker_log
+  docker_log="$(cat "$log_dir/docker.log")"
+  assert_contains "$docker_log" "build -t skills-guarded-task-loop:latest -f $REPO_ROOT/guarded-container/Dockerfile $REPO_ROOT/guarded-container"
+  assert_not_contains "$docker_log" "$repo_dir/guarded-container"
+}
+
 test_fails_when_container_exports_no_patch() {
   local tmp_dir
   tmp_dir="$(mktemp -d)"
@@ -435,6 +557,9 @@ main() {
   [ -f "$TARGET_ENTRYPOINT" ] || fail "missing target entrypoint: $TARGET_ENTRYPOINT"
   test_help_prints_usage_and_overrides
   test_success_imports_patch_and_prints_commands
+  test_success_imports_patch_with_multiline_status_marker
+  test_success_imports_patch_when_task_plan_is_in_docs_tasks_directory
+  test_uses_runner_container_assets_when_called_from_another_repo
   test_fails_when_container_exports_no_patch
   test_fails_when_container_omits_commit_message_artifact
   test_fails_when_principal_checkout_is_dirty

@@ -27,7 +27,7 @@ bash run-task-loop-guarded.sh
 Preconditions:
 
 - the current checkout must be clean;
-- `docs/TASKS.md` must contain at least one `Status: ready` or `Status: planned` task;
+- `docs/TASKS.md` or `docs/tasks/*.md` must contain at least one runnable `Status` marker;
 - `treehouse` and `docker` must be available.
 
 The runner processes exactly one task per invocation. On success it:
@@ -45,6 +45,8 @@ Useful overrides:
 - `CONTAINER_AGENT_CMD`
 - `TREEHOUSE_CMD`, `DOCKER_CMD`
 - `RUN_ROOT`
+
+By default, the runner resolves `guarded-container/` relative to its own script location, so you can invoke it from another repository without manually setting `GUARD_IMAGE_CONTEXT` or `GUARD_DOCKERFILE`.
 
 ## Development Conventions
 
